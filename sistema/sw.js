@@ -1,5 +1,5 @@
 /* Guarda la app para que abra rapido. Los datos siempre vienen de la base. */
-var CACHE = 'ricaurte-v2-3';
+var CACHE = 'ricaurte-v2-4';
 self.addEventListener('install', function (e) { e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(['./', './index.html', './manifest.webmanifest', './icons/icon-192.png']); }).then(function () { return self.skipWaiting(); })); });
 self.addEventListener('activate', function (e) { e.waitUntil(caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); })); }).then(function () { return self.clients.claim(); })); });
 self.addEventListener('fetch', function (e) {

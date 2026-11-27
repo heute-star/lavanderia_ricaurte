@@ -941,7 +941,8 @@ window.CONFIG = {
     if (n(o.saldo) <= 0.009) lineas.push('Su orden ya está pagada.');
     else if (n(o.pagado) > 0.009) lineas.push('Abonó ' + UI.money(o.pagado) + '. Al retirar paga el saldo de ' + UI.money(o.saldo) + '.');
     else lineas.push('Al retirar paga ' + UI.money(o.saldo) + '.');
-    lineas.push('Le esperamos hasta las ' + (c.hora_cierre || '20:00') + '. Gracias.');
+    var hor = String(c.horario || 'Todos los días de 8:00 a 20:00').trim().replace(/\.$/, '');
+    lineas.push('Nuestro horario de atención: ' + hor.charAt(0).toLowerCase() + hor.slice(1) + '. Gracias.');
     return lineas.join('\n');
   };
   O.avisar = function (o) {
