@@ -986,7 +986,7 @@ window.CONFIG = {
       return sb.rpc('resumen_turno', { p_turno: t.id }).then(ok).then(function (r) { t.resumen = r; return t; });
     });
   };
-  API.cerrarTurno = function (contado, nota) { return sb.rpc('cerrar_turno', { p_contado: contado, p_nota: nota || '' }).then(ok); };
+  API.cerrarTurno = function (contado, nota, deja) { return sb.rpc('cerrar_turno', { p_contado: contado, p_nota: nota || '', p_deja: deja }).then(ok); };
   API.turnos = function (limite) {
     return sb.from('turnos').select('*').order('id', { ascending: false }).limit(limite || 60).then(ok);
   };
@@ -1639,7 +1639,15 @@ window.CONFIG = {
       var contado = h('input', { class: 'input', id: 'ca_contado', type: 'text', inputmode: 'decimal', placeholder: '0.00' });
       var nota = h('textarea', { class: 'input', id: 'ca_nota', rows: '2', placeholder: 'Solo si no cuadra: explica la diferencia' });
       var dif = h('p', { class: 'dif', 'aria-live': 'polite' });
+      var deja = h('input', { class: 'input', id: 'ca_deja', type: 'text', inputmode: 'decimal', value: '20.00' });
+      var retiro = h('p', { class: 'campo-ayuda', 'aria-live': 'polite' });
+      function calcRetiro() {
+        var v = UI.num(contado.value), d = UI.num(deja.value);
+        retiro.textContent = isFinite(v) && isFinite(d) && d <= v ? 'Se entrega a Fernando: ' + UI.money(v - d) : '';
+      }
+      deja.addEventListener('input', calcRetiro);
       contado.addEventListener('input', function () {
+        calcRetiro();
         var v = UI.num(contado.value);
         if (!isFinite(v)) { dif.textContent = ''; return; }
         var d = Math.round((v - n(r.esperado)) * 100) / 100;
@@ -1649,17 +1657,19 @@ window.CONFIG = {
       var boton = UI.boton('Cerrar turno', { tipo: 'prim', icono: 'lock', onClick: function () {
         var v = UI.num(contado.value);
         if (!isFinite(v)) { UI.aviso('Escribe cuánto efectivo contaste.', 'error'); return; }
-        UI.trabajar(boton, API.cerrarTurno(v, nota.value)).then(function (res) {
+        var d = UI.num(deja.value);
+        if (!isFinite(d)) d = Math.min(20, v);
+        UI.trabajar(boton, API.cerrarTurno(v, nota.value, Math.min(d, v))).then(function (res) {
           UI.modal({
             titulo: 'Turno cerrado',
             contenido: h('div', { class: 'exito' }, h('p', { class: 'exito-total' }, Math.abs(n(res.diferencia)) < 0.01 ? 'La caja cuadró.' : (n(res.diferencia) < 0 ? 'Faltaron ' : 'Sobraron ') + UI.money(res.diferencia)),
-              h('p', null, 'Contado ' + UI.money(res.contado) + ' de ' + UI.money(res.esperado) + ' esperados.'), h('p', { class: 'suave' }, 'El siguiente turno empieza con ' + UI.money(res.contado) + '.')),
+              h('p', null, 'Contado ' + UI.money(res.contado) + ' de ' + UI.money(res.esperado) + ' esperados.'), h('p', null, 'Se entrega a Fernando ' + UI.money(res.retiro) + '.'), h('p', { class: 'suave' }, 'El siguiente turno empieza con ' + UI.money(res.deja) + ' en la caja.')),
             acciones: [{ texto: 'Seguir aquí', tipo: 'sec', onClick: ctx.refrescar }, { texto: 'Salir del sistema', tipo: 'prim', icono: 'logout', onClick: function () { ctx.salir(); } }]
           });
         }, function () {});
       } });
       caja.appendChild(h('section', { class: 'tarjeta tarjeta--formulario' }, h('h2', { class: 'titulo-sec' }, 'Cerrar turno'),
-        h('div', { class: 'form' }, h('p', { class: 'texto' }, 'Cuenta todo el efectivo de la caja y escribe el total.'), UI.campo('Efectivo contado', contado), dif, UI.campo('Nota', nota), boton)));
+        h('div', { class: 'form' }, h('p', { class: 'texto' }, 'Cuenta todo el efectivo de la caja y escribe el total.'), UI.campo('Efectivo contado', contado), dif, UI.campo('Se deja en la caja para el siguiente turno', deja), retiro, UI.campo('Nota', nota), boton)));
     }).catch(function (e) { UI.vaciar(caja); caja.appendChild(h('p', { class: 'error' }, e.message)); });
   };
 })(window);
@@ -1855,7 +1865,7 @@ window.CONFIG = {
       UI.vaciar(caja);
       if (!l.length) { caja.appendChild(UI.vacio('Todavía no hay turnos.')); return; }
       caja.appendChild(h('div', { class: 'tabla-caja' }, h('table', { class: 'tabla' },
-        h('thead', null, h('tr', null, h('th', null, 'Turno'), h('th', null, 'Abrió y cerró'), h('th', { class: 'der' }, 'Esperado'), h('th', { class: 'der' }, 'Contado'), h('th', null, 'Resultado'), h('th', null, 'Nota'))),
+        h('thead', null, h('tr', null, h('th', null, 'Turno'), h('th', null, 'Abrió y cerró'), h('th', { class: 'der' }, 'Esperado'), h('th', { class: 'der' }, 'Contado'), h('th', { class: 'der' }, 'Retirado'), h('th', null, 'Resultado'), h('th', null, 'Nota'))),
         h('tbody', null, l.map(function (t) {
           var c = t.cerrado != null;
           return h('tr', null,
@@ -1863,6 +1873,7 @@ window.CONFIG = {
             h('td', null, API.nombre(t.abierto_por) + (c ? ' y ' + API.nombre(t.cerrado_por) : '')),
             h('td', { class: 'der num' }, c ? UI.money(t.esperado) : ''),
             h('td', { class: 'der num' }, c ? UI.money(t.contado) : ''),
+            h('td', { class: 'der num' }, c && t.deja != null ? UI.money(n(t.contado) - n(t.deja)) : ''),
             h('td', null, !c ? h('span', { class: 'chip chip--info' }, 'Abierto') : Math.abs(n(t.diferencia)) < 0.01 ? h('span', { class: 'chip chip--ok' }, 'Cuadra') : h('span', { class: 'chip ' + (n(t.diferencia) < 0 ? 'chip--bad' : 'chip--warn') }, (n(t.diferencia) < 0 ? 'Faltan ' : 'Sobran ') + UI.money(t.diferencia))),
             h('td', { class: 'nota-celda' }, t.nota || ''));
         })))));
