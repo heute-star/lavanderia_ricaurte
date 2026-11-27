@@ -905,12 +905,6 @@ window.CONFIG = {
     return sb.auth.signOut().catch(function () { /* sin conexion: igual se borra la sesion local */ });
   };
   API.hayAdmin = function () { return sb.rpc('hay_admin').then(ok); };
-  API.crearCuentaBelen = function (nombre, clave) {
-    return sb.auth.signUp({ email: correo('belen'), password: clave, options: { data: { nombre: nombre } } }).then(ok).then(function (d) {
-      if (!d.session) return API.entrar('belen', clave);
-      return API.cargarPerfil();
-    });
-  };
   API.cambiarMiClave = function (clave) { return sb.auth.updateUser({ password: clave }).then(ok); };
   API.esAdmin = function () { return !!API.perfil && API.perfil.rol === 'admin'; };
   API.esSistema = function () { return !!API.perfil && API.perfil.sistema; };
@@ -2096,7 +2090,7 @@ window.CONFIG = {
   function marca() { return h('div', { class: 'cli-marca' }, h('span', { class: 'cli-logo' }, UI.icono('droplet', 26)), h('span', { class: 'cli-negocio' }, 'Lavandería Ricaurte')); }
 
   /* ---------- entrada ---------- */
-  function pantallaEntrada(primeraVez) {
+  function pantallaEntrada() {
     var usuario = h('input', { class: 'input', id: 'lg_usuario', type: 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', placeholder: 'Tu usuario' });
     var clave = h('input', { class: 'input', id: 'lg_clave', type: 'password', autocomplete: 'current-password', placeholder: 'Tu contraseña' });
     var msg = h('p', { class: 'login-msg', role: 'alert' });
@@ -2109,26 +2103,8 @@ window.CONFIG = {
       API.entrar(usuario.value, clave.value).then(arrancar).catch(function (er) { msg.textContent = er.message; entrar.disabled = false; });
     } }, UI.campo('Usuario', usuario), UI.campo('Contraseña', clave), msg, entrar);
     var caja = h('div', { class: 'login-caja' }, marca(), h('p', { class: 'login-lead' }, 'Sistema de la lavandería'), form);
-    if (primeraVez) caja.appendChild(h('button', { type: 'button', class: 'login-enlace btn-texto', onclick: function () { UI.vaciar(root); root.appendChild(pantallaPrimeraVez()); } }, 'Primera vez: crear la cuenta de Belén'));
     setTimeout(function () { usuario.focus(); }, 50);
     return h('div', { class: 'login' }, burbujas(), caja);
-  }
-
-  function pantallaPrimeraVez() {
-    var nombre = h('input', { class: 'input', id: 'pv_nombre', type: 'text', value: 'Belén Vásquez' });
-    var a = h('input', { class: 'input', id: 'pv_a', type: 'password', autocomplete: 'new-password', placeholder: 'Al menos 6 caracteres' });
-    var b = h('input', { class: 'input', id: 'pv_b', type: 'password', autocomplete: 'new-password', placeholder: 'Repite la contraseña' });
-    var msg = h('p', { class: 'login-msg', role: 'alert' });
-    var boton = h('button', { type: 'submit', class: 'btn btn--prim btn--grande' }, 'Crear mi cuenta');
-    var form = h('form', { class: 'form', onsubmit: function (e) {
-      e.preventDefault();
-      if (a.value !== b.value) { msg.textContent = 'Las dos contraseñas no coinciden.'; return; }
-      if (a.value.length < 6) { msg.textContent = 'Usa al menos 6 caracteres.'; return; }
-      boton.disabled = true;
-      API.crearCuentaBelen(nombre.value.trim(), a.value).then(arrancar).catch(function (er) { msg.textContent = er.message; boton.disabled = false; });
-    } }, h('p', { class: 'texto' }, 'Esta cuenta administra el sistema. Tu usuario será ', h('strong', null, 'belen'), '.'), UI.campo('Tu nombre', nombre), UI.campo('Contraseña', a), UI.campo('Repite la contraseña', b), msg, boton);
-    return h('div', { class: 'login' }, burbujas(), h('div', { class: 'login-caja' }, marca(), form,
-      h('button', { type: 'button', class: 'login-enlace btn-texto', onclick: function () { UI.vaciar(root); root.appendChild(pantallaEntrada(true)); } }, 'Volver')));
   }
 
   function pantallaSinAcceso() {
@@ -2204,9 +2180,8 @@ window.CONFIG = {
     UI.vaciar(root); root.appendChild(h('div', { class: 'login' }, UI.cargando()));
     API.cargarPerfil().then(function (p) {
       if (p) { arrancar(); return; }
-      API.hayAdmin().then(function (hay) { UI.vaciar(root); root.appendChild(pantallaEntrada(!hay)); })
-        .catch(function () { UI.vaciar(root); root.appendChild(pantallaEntrada(false)); });
-    }).catch(function () { UI.vaciar(root); root.appendChild(pantallaEntrada(false)); });
+      UI.vaciar(root); root.appendChild(pantallaEntrada());
+    }).catch(function () { UI.vaciar(root); root.appendChild(pantallaEntrada()); });
   }
 
   global.App = {
