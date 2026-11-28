@@ -328,6 +328,10 @@ textarea.input { resize: vertical; }
   body.imprimiendo .ticket { width: 74mm; border: 0; padding: 0; }
   body.imprimiendo .t-corte { page-break-after: always; }
 }
+.libreta { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px; }
+.libreta summary { cursor: pointer; font-weight: 600; min-height: 32px; display: flex; align-items: center; }
+.libreta[open] summary { margin-bottom: 8px; }
+.aviso .btn-texto { padding: 0; min-height: 0; color: inherit; text-decoration: underline; }
 
 </style>
 </head>
@@ -467,6 +471,8 @@ window.CONFIG = {
   var fKey = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: TZ });
   UI.TZ = TZ;
   UI.diaEc = function (fecha) { return fKey.format(fecha ? new Date(fecha) : new Date()); };
+  var fHH = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ });
+  UI.horaEc = function (fecha) { var p = fHH.format(fecha ? new Date(fecha) : new Date()).split(':'); return (+p[0]) + (+p[1]) / 60; };
   UI.hora = function (iso) { return fHora.format(new Date(iso)); };
   UI.dia = function (iso) { return fDia.format(new Date(iso)).replace('.', ''); };
   UI.diaCorto = function (iso) { return fCorta.format(new Date(iso)).replace('.', ''); };
@@ -749,6 +755,7 @@ window.CONFIG = {
     return filtrarTexto(sb.from('clientes').select('*').order('nombre').limit(100), q).then(ok);
   };
   API.crearOrden = function (p) { return sb.rpc('crear_orden', { p: p }).then(ok); };
+  API.editarOrden = function (id, p) { return sb.rpc('editar_orden', { p_orden: id, p: p }).then(ok); };
 
   /* Busqueda: sin tildes, sin mayusculas, cada palabra por separado y en cualquier orden */
   function palabras(q) {
@@ -834,6 +841,21 @@ window.CONFIG = {
   API.configurarUsuario = function (id, nombre, rol, activo) { return sb.rpc('configurar_usuario', { p_id: id, p_nombre: nombre, p_rol: rol, p_activo: activo }).then(ok); };
   API.cambiarClaveUsuario = function (id, clave) { return sb.rpc('cambiar_clave_usuario', { p_id: id, p_clave: clave }).then(ok); };
 
+  /* ---------- respaldo completo (solo Belen) ---------- */
+  API.respaldo = function () {
+    var tablas = ['config', 'perfiles', 'servicios', 'clientes', 'turnos', 'ordenes', 'pagos', 'gastos'];
+    var datos = { creado: new Date().toISOString(), sistema: 'Lavandería Ricaurte' };
+    function todo(t, desde, acum) {
+      return sb.from(t).select('*').order(t === 'config' ? 'id' : (t === 'clientes' ? 'cedula' : 'id')).range(desde, desde + 999).then(ok).then(function (l) {
+        acum = acum.concat(l);
+        return l.length === 1000 ? todo(t, desde + 1000, acum) : acum;
+      });
+    }
+    return tablas.reduce(function (pr, t) {
+      return pr.then(function () { return todo(t, 0, []).then(function (l) { datos[t] = l; }); });
+    }, Promise.resolve()).then(function () { return datos; });
+  };
+
   API.alCambiarSesion = function (fn) { sb.auth.onAuthStateChange(function (ev) { fn(ev); }); };
   API._sb = sb;
   global.API = API;
@@ -906,6 +928,8 @@ window.CONFIG = {
     UI.modal({
       titulo: 'Entregar orden ' + o.numero,
       contenido: h('div', { class: 'form' },
+        h('div', { class: 'aviso' }, 'Confirma con quien retira: número de orden ', h('strong', null, o.numero),
+          String(o.cliente_telefono || '').replace(/\D/g, '').length >= 4 ? [' o celular terminado en ', h('strong', null, String(o.cliente_telefono).replace(/\D/g, '').slice(-4))] : null, '.'),
         saldo > 0.009 ? h('p', { class: 'texto' }, 'Antes de entregar hay que cobrar el saldo de ', h('strong', null, UI.money(saldo)), '.') : h('p', { class: 'texto' }, 'La orden está pagada. Entrega la ropa a ', h('strong', null, o.cliente_nombre), '.'),
         saldo > 0.009 ? sel.el : null, error),
       acciones: [
@@ -964,13 +988,75 @@ window.CONFIG = {
     return UI.boton('Avisar', { chico: true, onClick: function () { O.avisar(o); } });
   }
 
+  /* ---------- corregir servicios ---------- */
+  O.editar = function (o, listo) {
+    var cuerpo = h('div', { class: 'form' }, UI.cargando());
+    var error = h('p', { class: 'error', hidden: true });
+    var cant = {};
+    (o.items || []).forEach(function (i) { cant[i.servicio_id] = n(cant[i.servicio_id]) + n(i.cant); });
+    var notas = h('textarea', { class: 'input', id: 'ed_notas', rows: '2' });
+    notas.value = o.notas || '';
+    var totalEl = h('p', { class: 'res-total' });
+    var servicios = [];
+    function total() {
+      var t = 0;
+      servicios.forEach(function (sv) {
+        var c = n(cant[sv.id]); if (c <= 0) return;
+        var b = Math.round(c * n(sv.precio) * 100) / 100, d = 0;
+        if (sv.promo_lleva && sv.unidad !== 'kg') d = Math.round(Math.floor(c / sv.promo_lleva) * (sv.promo_lleva - sv.promo_paga) * n(sv.precio) * 100) / 100;
+        t += b - d;
+      });
+      t = Math.round(t * 100) / 100;
+      UI.vaciar(totalEl);
+      totalEl.appendChild(h('span', null, 'Nuevo total'));
+      totalEl.appendChild(h('span', { class: 'num' }, UI.money(t)));
+      return t;
+    }
+    UI.modal({
+      titulo: 'Corregir orden ' + o.numero,
+      contenido: cuerpo,
+      acciones: [{ texto: 'Cancelar', tipo: 'sec' }, {
+        texto: 'Guardar corrección', tipo: 'prim', cierra: false, onClick: function (cerrar) {
+          var items = servicios.filter(function (sv) { return n(cant[sv.id]) > 0; }).map(function (sv) { return { servicio_id: sv.id, cant: n(cant[sv.id]) }; });
+          if (!items.length) { error.hidden = false; error.textContent = 'Deja al menos un servicio.'; return false; }
+          API.editarOrden(o.id, { items: items, notas: notas.value }).then(function (dev) {
+            cerrar(true);
+            UI.aviso(n(dev) > 0 ? 'Orden corregida. Devuelve ' + UI.money(dev) + ' al cliente.' : 'Orden corregida', 'ok');
+            listo();
+          }).catch(function (e) { error.hidden = false; error.textContent = e.message; });
+          return false;
+        }
+      }]
+    });
+    API.servicios().then(function (l) {
+      servicios = l;
+      UI.vaciar(cuerpo);
+      cuerpo.appendChild(h('p', { class: 'suave' }, 'Total anterior ' + UI.money(o.total) + ', pagado ' + UI.money(o.pagado) + '. Si el nuevo total es menor a lo pagado, se registra la devolución.'));
+      cuerpo.appendChild(h('div', { class: 'srv-lista' }, l.map(function (sv) {
+        var paso = sv.unidad === 'kg' ? 0.5 : 1;
+        var campo = h('input', { class: 'input input--cant', id: 'ed_' + sv.id, type: 'text', inputmode: 'decimal', 'aria-label': 'Cantidad de ' + sv.nombre, value: String(n(cant[sv.id])) });
+        function poner(v) { v = Math.max(0, Math.round(v * 100) / 100); if (sv.unidad !== 'kg') v = Math.round(v); cant[sv.id] = v; campo.value = String(v); total(); }
+        campo.addEventListener('input', function () { var v = UI.num(campo.value); cant[sv.id] = isFinite(v) && v > 0 ? v : 0; total(); });
+        return h('div', { class: 'srv' }, h('div', { class: 'srv-info' }, h('span', { class: 'srv-nombre' }, sv.nombre), h('span', { class: 'suave' }, UI.money(sv.precio) + ' ' + UI.porUnidad(sv.unidad))),
+          h('div', { class: 'stepper' },
+            h('button', { type: 'button', class: 'btn-icono', 'aria-label': 'Menos ' + sv.nombre, onclick: function () { poner(n(cant[sv.id]) - paso); } }, UI.icono('minus')),
+            campo,
+            h('button', { type: 'button', class: 'btn-icono', 'aria-label': 'Más ' + sv.nombre, onclick: function () { poner(n(cant[sv.id]) + paso); } }, UI.icono('plus'))));
+      })));
+      cuerpo.appendChild(totalEl);
+      cuerpo.appendChild(UI.campo('Notas', notas));
+      cuerpo.appendChild(error);
+      total();
+    }).catch(function (e) { UI.vaciar(cuerpo); cuerpo.appendChild(h('p', { class: 'error' }, e.message)); });
+  };
+
   /* ---------- tarjeta ---------- */
   O.tarjeta = function (o, listo) {
     var puede = !API.soloMira() && o.estado !== 'anulada';
     var acc = [];
     if (puede && o.estado === 'recibida') acc.push(UI.boton('Marcar lista', { tipo: 'prim', chico: true, icono: 'check', onClick: function (e) { UI.trabajar(e.currentTarget, API.marcarLista(o.id), 'Orden ' + o.numero + ' lista').then(listo, function () {}); } }));
     if (puede && o.estado === 'lista') acc.push(UI.boton('Entregar', { tipo: 'prim', chico: true, icono: 'check', onClick: function () { O.entregar(o, listo); } }));
-    if (puede && o.estado === 'lista') acc.push(botonWa(o));
+    if (o.estado === 'lista') acc.push(botonWa(o));
     if (puede && o.estado === 'recibida' && n(o.saldo) > 0.009) acc.push(UI.boton('Cobrar', { chico: true, icono: 'wallet', onClick: function () { O.cobrar(o, listo); } }));
     acc.push(UI.boton('Detalle', { chico: true, onClick: function () { O.detalle(o.id, listo); } }));
     return h('article', { class: 'pedido pedido--' + o.estado },
@@ -1006,6 +1092,7 @@ window.CONFIG = {
       m.el.querySelector('.modal-titulo').textContent = 'Orden ' + o.numero;
       UI.vaciar(cuerpo);
       var acciones = [];
+      if (!API.soloMira() && (o.estado === 'recibida' || o.estado === 'lista')) acciones.push(UI.boton('Corregir servicios', { onClick: function () { m.cerrar(true); O.editar(o, listo || function () {}); } }));
       if (API.cfg) acciones.push(UI.boton('Ver ticket', { icono: 'printer', onClick: function () { O.ticket(o); } }));
       if (!API.soloMira() && o.estado !== 'anulada' && (o.estado !== 'entregada' || API.esSistema())) acciones.push(UI.boton('Anular', { tipo: 'peligro', icono: 'trash', onClick: function () { m.cerrar(true); O.anular(o, listo || function () {}); } }));
       cuerpo.appendChild(h('div', { class: 'chips' }, O.chipEstado(o), O.chipPago(o), O.atrasada(o) ? h('span', { class: 'chip chip--bad' }, 'Atrasada') : null));
@@ -1026,9 +1113,12 @@ window.CONFIG = {
       var hist = [['Recibida', o.creado, o.creado_por]];
       if (o.lista_en) hist.push(['Lista', o.lista_en, o.lista_por]);
       if (o.entregada_en) hist.push(['Entregada', o.entregada_en, o.entregada_por]);
+      if (o.editada_en) hist.push(['Corregida', o.editada_en, o.editada_por]);
       if (o.anulada_en) hist.push(['Anulada', o.anulada_en, o.anulada_por]);
+      hist.sort(function (a, b) { return a[1] < b[1] ? -1 : 1; });
       cuerpo.appendChild(h('section', { class: 'det' }, h('h3', { class: 'det-t' }, 'Historia'),
         h('ul', { class: 'lista-simple' }, hist.map(function (x) { return h('li', null, h('span', null, x[0]), h('span', { class: 'suave' }, UI.cuando(x[1]) + ' por ' + API.nombre(x[2]))); })),
+        o.registrada_en && new Date(o.registrada_en) - new Date(o.creado) > 600000 ? h('p', { class: 'suave' }, 'Anotada en la libreta y pasada al sistema ' + UI.cuando(o.registrada_en) + '.') : null,
         o.estado === 'recibida' ? h('p', { class: 'suave' }, 'Entrega prometida ' + UI.cuando(o.prometido)) : null,
         o.anulada_motivo ? h('p', null, 'Motivo de anulación: ' + o.anulada_motivo) : null));
       if (o.fotos && o.fotos.length) cuerpo.appendChild(fotos(o));
@@ -1146,6 +1236,19 @@ window.CONFIG = {
       clearTimeout(espera);
       espera = setTimeout(function () { estadoLista.q = buscar.value.trim(); estadoLista.limite = 60; cargar(); }, 300);
     });
+    if (!API.esAdmin()) {
+      var avisoTurno = h('div', { class: 'aviso aviso--bad', hidden: true });
+      cont.appendChild(avisoTurno);
+      API.turno().then(function (t) {
+        if (!t) return;
+        var ahora = UI.horaEc(), abierto = UI.horaEc(t.abierto);
+        var otroDia = UI.diaEc(t.abierto) < UI.diaEc();
+        if (otroDia || (abierto < 14 && ahora >= 14.5)) {
+          avisoTurno.hidden = false;
+          avisoTurno.appendChild(h('span', null, otroDia ? 'Hay un turno de otro día sin cerrar. ' : 'El turno de la mañana sigue abierto. ', 'Ciérralo contando la caja en ', h('button', { type: 'button', class: 'btn-texto', onclick: function () { ctx.ir('caja'); } }, 'Caja'), '.'));
+        }
+      }).catch(function () {});
+    }
     cont.appendChild(h('div', { class: 'cab-sec' }, h('h1', { class: 'titulo-pag' }, 'Órdenes'),
       !API.esAdmin() ? UI.boton('Nueva orden', { tipo: 'prim', icono: 'plus', onClick: function () { ctx.ir('nueva'); } }) : null));
     cont.appendChild(h('div', { class: 'busqueda' }, UI.icono('search', 18), buscar));
@@ -1173,7 +1276,7 @@ window.CONFIG = {
   }
   V.cedulaValida = cedulaValida;
 
-  function vacia() { return { cedula: '', nombre: '', telefono: '', email: '', cant: {}, notas: '', folio: '', fotos: [], modo: 'todo', metodo: 'Efectivo', ref: '', abono: '', recibido: '' }; }
+  function vacia() { return { cedula: '', nombre: '', telefono: '', email: '', cant: {}, notas: '', folio: '', fechaLibreta: '', fotos: [], modo: 'todo', metodo: 'Efectivo', ref: '', abono: '', recibido: '' }; }
   var nueva = vacia();
 
   function comprimirFoto(archivo) {
@@ -1301,8 +1404,16 @@ window.CONFIG = {
     var inNotas = h('textarea', { class: 'input', id: 'n_notas', rows: '2', placeholder: 'Manchas, prendas delicadas, botones sueltos' });
     inNotas.value = nueva.notas;
     inNotas.addEventListener('input', function () { nueva.notas = inNotas.value; });
-    var inFolio = h('input', { class: 'input', id: 'n_folio', type: 'text', value: nueva.folio, placeholder: 'Solo si se anotó primero en la libreta' });
+    var inFolio = h('input', { class: 'input', id: 'n_folio', type: 'text', inputmode: 'numeric', value: nueva.folio, placeholder: 'Número de la hoja' });
     inFolio.addEventListener('input', function () { nueva.folio = inFolio.value; });
+    var inHora = h('input', { class: 'input', id: 'n_hora_libreta', type: 'datetime-local', value: nueva.fechaLibreta, max: UI.diaEc() + 'T23:59' });
+    inHora.addEventListener('input', function () { nueva.fechaLibreta = inHora.value; });
+    var libreta = h('details', { class: 'libreta' },
+      h('summary', null, 'Orden anotada en la libreta (sin internet)'),
+      h('div', { class: 'form' },
+        h('p', { class: 'campo-ayuda' }, 'Úsalo para pasar al sistema una orden que se anotó en papel. Se guarda con la fecha y hora reales de la libreta.'),
+        h('div', { class: 'form form--dos' }, UI.campo('Número de la libreta', inFolio), UI.campo('Fecha y hora en la libreta', inHora))));
+    if (nueva.folio || nueva.fechaLibreta) libreta.open = true;
 
     /* pago */
     var bloquePago = h('div', { class: 'form' });
@@ -1361,6 +1472,7 @@ window.CONFIG = {
     function crearOrden() {
       var r = calcular(servicios);
       if (!r.lineas.length) { UI.aviso('Agrega al menos un servicio.', 'error'); return; }
+      if (nueva.fechaLibreta && !nueva.folio.trim()) { UI.aviso('Escribe el número de la libreta.', 'error'); return; }
       crear.disabled = true;
       Promise.all(nueva.fotos.map(function (f) { return f.ruta ? f.ruta : API.subirFoto(f.blob).then(function (ruta) { f.ruta = ruta; return ruta; }); }))
         .then(function (rutas) {
@@ -1368,6 +1480,7 @@ window.CONFIG = {
             cedula: nueva.cedula, nombre: nueva.nombre, telefono: nueva.telefono, email: nueva.email,
             items: r.lineas.map(function (l) { return { servicio_id: l.sv.id, cant: l.cant }; }),
             notas: nueva.notas, folio: nueva.folio, fotos: rutas,
+            fecha_libreta: nueva.fechaLibreta ? new Date(nueva.fechaLibreta + ':00-05:00').toISOString() : null,
             pago: { modo: nueva.modo, metodo: nueva.metodo, ref: nueva.ref, monto: nueva.modo === 'abono' ? UI.num(nueva.abono) : null }
           });
         })
@@ -1389,7 +1502,7 @@ window.CONFIG = {
             h('div', { class: 'fila' }, UI.boton('Tomar foto', { icono: 'camera', onClick: function () { inCam.click(); } }), UI.boton('Adjuntar foto', { icono: 'image', onClick: function () { inGal.click(); } }), inCam, inGal),
             fotosEl, h('p', { class: 'campo-ayuda' }, 'Para dejar constancia de manchas o daños. Hasta 4 fotos.')),
           UI.campo('Notas', inNotas),
-          UI.campo('Folio de la libreta', inFolio))));
+          libreta)));
     var der = h('div', { class: 'col col--resumen' }, h('section', { class: 'tarjeta tarjeta--resumen' }, h('h2', { class: 'titulo-sec' }, 'Resumen'), resumen, h('hr', { class: 'separador' }), bloquePago));
     cont.appendChild(h('h1', { class: 'titulo-pag' }, 'Nueva orden'));
     cont.appendChild(h('div', { class: 'nuevo' }, izq, der));
@@ -1497,7 +1610,8 @@ window.CONFIG = {
             titulo: 'Turno cerrado',
             contenido: h('div', { class: 'exito' }, h('p', { class: 'exito-total' }, Math.abs(n(res.diferencia)) < 0.01 ? 'La caja cuadró.' : (n(res.diferencia) < 0 ? 'Faltaron ' : 'Sobraron ') + UI.money(res.diferencia)),
               h('p', null, 'Contado ' + UI.money(res.contado) + ' de ' + UI.money(res.esperado) + ' esperados.'), h('p', null, 'Se entrega a Fernando ' + UI.money(res.retiro) + '.'), h('p', { class: 'suave' }, 'El siguiente turno empieza con ' + UI.money(res.deja) + ' en la caja.')),
-            acciones: [{ texto: 'Seguir aquí', tipo: 'sec', onClick: ctx.refrescar }, { texto: 'Salir del sistema', tipo: 'prim', icono: 'logout', onClick: function () { ctx.salir(); } }]
+            acciones: [{ texto: 'Salir del sistema', tipo: 'prim' }],
+            alCerrar: function () { ctx.salir(); }
           });
         }, function () {});
       } });
@@ -1614,13 +1728,25 @@ window.CONFIG = {
         h('button', { type: 'button', class: 'btn-icono', 'aria-label': 'Período siguiente', disabled: tab.desp >= 0, onclick: function () { tab.desp += 1; ctx.refrescar(); } }, h('span', { class: 'flecha' }, '›')))));
     var cuerpo = h('div', { class: 'contenido' }, UI.cargando());
     cont.appendChild(cuerpo);
-    API.resumen(p.desde, p.hasta).then(function (r) {
+    var ant = periodo(tab.tipo, tab.desp - 1);
+    var NOMBRE_ANT = { dia: 'el día anterior', semana: 'la semana anterior', mes: 'el mes anterior', anio: 'el año anterior' };
+    Promise.all([API.resumen(p.desde, p.hasta), API.resumen(ant.desde, ant.hasta)]).then(function (rr) {
+      var r = rr[0], ra = rr[1];
       UI.vaciar(cuerpo);
+      function comparar(a, b) {
+        if (!(b > 0)) return 'Sin datos ' + { dia: 'del día anterior', semana: 'de la semana anterior', mes: 'del mes anterior', anio: 'del año anterior' }[tab.tipo];
+        var pct = Math.round((a - b) / b * 100);
+        return pct === 0 ? 'Igual que ' + NOMBRE_ANT[tab.tipo] : Math.abs(pct) + '% ' + (pct > 0 ? 'más' : 'menos') + ' que ' + NOMBRE_ANT[tab.tipo];
+      }
       var util = n(r.cobrado) - n(r.gastos);
+      var largo = tab.tipo === 'mes' || tab.tipo === 'anio';
+      var pctSin = r.ordenes > 0 ? Math.round(r.sin_cedula / r.ordenes * 100) : 0;
       cuerpo.appendChild(h('div', { class: 'kpis kpis--tres' },
-        kpi('Cobrado', UI.money(r.cobrado), r.ordenes + (r.ordenes === 1 ? ' orden recibida' : ' órdenes recibidas')),
-        kpi('Gastos', UI.money(r.gastos), 'Registrados en el período'),
-        kpi(util < 0 ? 'Pérdida' : 'Utilidad', UI.money(util), 'Cobrado menos gastos', util < 0 ? 'mal' : 'ok')));
+        kpi('Cobrado', UI.money(r.cobrado), comparar(n(r.cobrado), n(ra.cobrado))),
+        largo ? kpi('Gastos', UI.money(r.gastos), 'Registrados en el período') : kpi('Órdenes recibidas', String(r.ordenes), comparar(n(r.ordenes), n(ra.ordenes))),
+        largo ? kpi(util < 0 ? 'Pérdida' : 'Utilidad', UI.money(util), 'Cobrado menos gastos', util < 0 ? 'mal' : 'ok')
+          : kpi('Sin cédula', pctSin + '%', r.sin_cedula + ' de ' + r.ordenes + ' órdenes', pctSin > 30 ? 'mal' : null)));
+      if (!largo) cuerpo.appendChild(h('p', { class: 'suave pequeno' }, 'La utilidad se ve en Mes y Año, porque gastos como el arriendo o los sueldos se pagan una vez al mes.'));
       var cfg = API.cfg || { dias_sin_retirar: 7 };
       cuerpo.appendChild(h('div', { class: 'atenciones' },
         h('button', { type: 'button', class: 'atencion atencion--info', onclick: function () { verOrdenes('Por cobrar', { porCobrar: true, limite: 100 }); } },
@@ -1638,6 +1764,9 @@ window.CONFIG = {
         }
         cuerpo.appendChild(tarjeta('Cobrado por ' + (tab.tipo === 'anio' ? 'mes' : 'día'), grafico(barras)));
       }
+      if ((r.por_empleada || []).length) cuerpo.appendChild(tarjeta('Por persona', h('div', { class: 'tabla-caja' }, h('table', { class: 'tabla' },
+        h('thead', null, h('tr', null, h('th', null, 'Nombre'), h('th', { class: 'der' }, 'Órdenes recibidas'), h('th', { class: 'der' }, 'Cobrado'))),
+        h('tbody', null, r.por_empleada.map(function (e) { return h('tr', null, h('td', null, e.nombre), h('td', { class: 'der num' }, String(e.ordenes)), h('td', { class: 'der num' }, UI.money(e.cobrado))); }))))));
       cuerpo.appendChild(h('div', { class: 'dos-col' },
         tarjeta('Cómo pagan los clientes', barrasH(Object.keys(r.por_metodo || {}).map(function (k) { return { et: k, v: n(r.por_metodo[k]) }; }), 'Sin cobros en este período.')),
         tarjeta('En qué se gastó', barrasH(Object.keys(r.por_categoria || {}).map(function (k) { return { et: k, v: n(r.por_categoria[k]) }; }), 'Sin gastos en este período.'))));
@@ -1719,11 +1848,12 @@ window.CONFIG = {
   var subAj = 'usuarios';
   V.ajustes = function (cont, ctx) {
     cont.appendChild(h('div', { class: 'cab-sec' }, h('h1', { class: 'titulo-pag' }, 'Ajustes'),
-      UI.seg([{ valor: 'usuarios', texto: 'Usuarios' }, { valor: 'servicios', texto: 'Servicios y precios' }, { valor: 'negocio', texto: 'Negocio' }], subAj, function (v) { subAj = v; ctx.refrescar(); }, 'Ajustes')));
+      UI.seg([{ valor: 'usuarios', texto: 'Usuarios' }, { valor: 'servicios', texto: 'Servicios y precios' }, { valor: 'negocio', texto: 'Negocio' }, { valor: 'respaldo', texto: 'Respaldo' }], subAj, function (v) { subAj = v; ctx.refrescar(); }, 'Ajustes')));
     var caja = h('div', { class: 'contenido' });
     cont.appendChild(caja);
     if (subAj === 'servicios') servicios(caja, ctx);
     else if (subAj === 'negocio') negocio(caja, ctx);
+    else if (subAj === 'respaldo') respaldo(caja);
     else usuarios(caja, ctx);
   };
 
@@ -1873,6 +2003,23 @@ window.CONFIG = {
     }).catch(function (e) { UI.vaciar(t); t.appendChild(h('p', { class: 'error' }, e.message)); });
   }
 
+  function respaldo(caja) {
+    var estado = h('p', { class: 'suave', 'aria-live': 'polite' });
+    var boton = UI.boton('Descargar respaldo', { tipo: 'prim', onClick: function () {
+      estado.textContent = 'Preparando el respaldo...';
+      UI.trabajar(boton, API.respaldo()).then(function (d) {
+        var blob = new Blob([JSON.stringify(d)], { type: 'application/json' });
+        var a = h('a', { href: URL.createObjectURL(blob), download: 'respaldo_lavanderia_' + UI.diaEc().replace(/\D/g, '') + '.json' });
+        document.body.appendChild(a); a.click(); a.remove();
+        estado.textContent = 'Listo: ' + d.ordenes.length + ' órdenes, ' + d.clientes.length + ' clientes, ' + d.pagos.length + ' pagos y ' + d.gastos.length + ' gastos.';
+      }, function () { estado.textContent = ''; });
+    } });
+    caja.appendChild(tarjeta('Respaldo de los datos', h('div', { class: 'form' },
+      h('p', null, 'Descarga una copia completa de la base: órdenes, pagos, clientes, gastos, cierres de caja, servicios y usuarios. Las fotos no se incluyen.'),
+      h('p', { class: 'suave' }, 'Hazlo una vez por semana y guarda el archivo en tu Drive. El plan gratis de Supabase no guarda respaldos que puedas descargar.'),
+      boton, estado), 'tarjeta--formulario'));
+  }
+
   /* ---------- mi contrasena (todos) ---------- */
   V.miClave = function () {
     var a = h('input', { class: 'input', id: 'mc_a', type: 'password', autocomplete: 'new-password', placeholder: 'Al menos 6 caracteres' });
@@ -2013,6 +2160,17 @@ window.CONFIG = {
       UI.vaciar(root); root.appendChild(pantallaEntrada());
     }).catch(function () { UI.vaciar(root); root.appendChild(pantallaEntrada()); });
   }
+
+  /* Las empleadas comparten el equipo del local: la sesion se cierra sola tras 20 minutos sin uso */
+  var ultimoUso = Date.now();
+  ['pointerdown', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, function () { ultimoUso = Date.now(); }, true); });
+  setInterval(function () {
+    if (API.perfil && API.perfil.activo && !API.esAdmin() && Date.now() - ultimoUso > 20 * 60000) {
+      ultimoUso = Date.now();
+      salir();
+      setTimeout(function () { UI.aviso('Se cerró la sesión por 20 minutos sin uso.', 'ok'); }, 600);
+    }
+  }, 30000);
 
   global.App = {
     iniciar: function () {
